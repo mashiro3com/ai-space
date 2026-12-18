@@ -2,20 +2,20 @@ import {z} from 'zod';
 import {McpServer} from '@modelcontextprotocol/sdk/server/mcp.js';
 import {WebStandardStreamableHTTPServerTransport} from '@modelcontextprotocol/sdk/server/webStandardStreamableHttp.js';
 import {auth,session,Err,strictOrigin,localDemo,now,digest,random,type Env,type Person} from './auth';
-import {id,kind,title,document,operation,change,revision,type Change,type Doc,type SpaceKind} from './shared';
-type Space={id:string,owner:string,kind:SpaceKind,title:string,created:string};
+import {id,kind,title,document,operation,change,revision,MAX_BLOCKS,type Block,type BlockInput,type Change,type Doc,type SpaceKind} from './shared';
+type Space={id:string,owner:string,kind:Exclude<SpaceKind,'blank'>,page_mode:'legacy'|'compose',title:string,created:string};
 type Rev={rev:number,data:string,actor:string,action:string,created:string};
 type Agent={id:string,space_id:string,label:string,permission:'read'|'edit'};
 const time=()=>new Date().toISOString();
 const headers={'Cache-Control':'no-store','X-Content-Type-Options':'nosniff','Referrer-Policy':'no-referrer','X-Frame-Options':'DENY'};
 const json=(x:unknown,status=200)=>Response.json(x,{status,headers});
 const validId=(s:string)=>id.parse(s);
-const form=z.object({kind,title}).strict();
+const form=z.object({kind:kind.default('blank'),title}).strict();
 const tokenForm=z.object({label:title,permission:z.enum(['read','edit']),days:z.number().int().min(1).max(30)}).strict();
 const restoreForm=z.object({expectedRev:revision,target:revision}).strict();
 const publishForm=z.object({expectedRev:revision}).strict();
 const memberForm=z.object({email:z.email().trim().max(254).transform(x=>x.toLowerCase())}).strict();
-function output(s:Space){return {id:s.id,kind:s.kind,title:s.title,created:s.created}}
+function output(s:Space){return {id:s.id,kind:s.page_mode==='compose'?'blank' as const:s.kind,title:s.title,created:s.created}}
 async function payload<T>(req:Request,schema:z.ZodType<T>){
   if(!req.headers.get('Content-Type')?.match(/^application\/json\b/i))throw new Err(415,'JSON required');
   if(!req.body)throw new Err(400,'JSON required');
@@ -43,17 +43,46 @@ async function get(e:Env,sid:string,owner?:string){
   const s=await space(e,sid,owner),r=await latest(e,sid);
   return {space:output(s),rev:r.rev,data:unpack(r)};
 }
+function newBlock(input:BlockInput,id:string=crypto.randomUUID()):Block{
+  if(input.type==='records')return {...input,id,entries:input.entries.map(x=>({...x,id:crypto.randomUUID()}))};
+  return {...input,id};
+}
 async function edit(e:Env,a:Agent,input:Change){
   if(a.space_id!==input.spaceId||a.permission!=='edit')throw new Err(403,'Insufficient space or edit permission');
   const r=await latest(e,a.space_id);if(r.rev!==input.expectedRev)throw new Err(409,'Revision changed; read and retry');
   const data=unpack(r),c=input.change;
-  if(c.op==='add'){
-    if(data.entries.length>=50)throw new Err(422,'This preview allows up to 50 items per space');
-    data.entries.push({id:crypto.randomUUID(),...c.entry});
-  }else if(c.op==='update'){
-    const i=data.entries.findIndex(x=>x.id===c.id);if(i<0)throw new Err(404,'Entry not found');
-    data.entries[i]={...data.entries[i],...c.entry};
-  }else data.view=c.view;
+  const composed=data.blocks!==undefined;
+  if(c.op==='add'||c.op==='update'||c.op==='view'){
+    if(composed)throw new Err(422,'Use component operations for blank pages');
+    if(c.op==='add'){
+      if(data.entries.length>=50)throw new Err(422,'This preview allows up to 50 items per space');
+      data.entries.push({id:crypto.randomUUID(),...c.entry});
+    }else if(c.op==='update'){
+      const i=data.entries.findIndex(x=>x.id===c.id);if(i<0)throw new Err(404,'Entry not found');
+      data.entries[i]={...data.entries[i],...c.entry};
+    }else data.view=c.view;
+  }else{
+    const blocks=data.blocks;
+    if(!blocks)throw new Err(422,'Component operations require a blank page');
+    if(c.op==='add_block'){
+      if(blocks.length>=MAX_BLOCKS)throw new Err(422,'This preview allows up to 10 components');
+      blocks.push(newBlock(c.block));
+    }else if(c.op==='order_blocks'){
+      if(c.ids.length!==blocks.length||!c.ids.every(key=>blocks.some(b=>b.id===key)))throw new Err(422,'Order must include every current component exactly once');
+      data.blocks=c.ids.map(key=>blocks.find(x=>x.id===key)!);
+    }else{
+      const i=blocks.findIndex(x=>x.id===c.id);
+      if(i<0)throw new Err(404,'Component not found');
+      const b=blocks[i];
+      if(c.op==='replace_block')blocks[i]=newBlock(c.block,c.id);
+      else if(c.op==='remove_block')blocks.splice(i,1);
+      else{
+        if(b.type!=='records')throw new Err(422,'Rows can be added only to list or table components');
+        if(b.entries.length>=12)throw new Err(422,'This preview allows up to 12 rows per component');
+        b.entries.push({...c.entry,id:crypto.randomUUID()});
+      }
+    }
+  }
   return save(e,a.space_id,input.expectedRev,data,'AI: '+a.label+' ('+a.id.slice(0,8)+')',c.op);
 }
 async function agent(req:Request,e:Env){
@@ -74,7 +103,7 @@ async function mcpCall(req:Request,e:Env,a:Agent){
     if(spaceId!==a.space_id)return {...mcpResult({error:'Insufficient space permission'}),isError:true};
     return mcpResult(await get(e,spaceId));
   });
-  if(a.permission==='edit')server.registerTool('apply_change',{description:'Add/edit an item or switch the shared view; use expectedRev from get_page. No publishing or arbitrary code.',inputSchema:{spaceId:id,expectedRev:revision,change:operation}},async(args)=>{
+  if(a.permission==='edit')server.registerTool('apply_change',{description:'Edit the permitted page. On a blank page, compose heading, text and record blocks; on a legacy page, edit entries. Use expectedRev from get_page. No script, HTML, publishing or page creation.',inputSchema:{spaceId:id,expectedRev:revision,change:operation}},async(args)=>{
     try{return mcpResult(await edit(e,a,args))}catch(error){return {...mcpResult({error:error instanceof Err?error.message:'Update failed'}),isError:true}}
   });
   await server.connect(transport);
@@ -88,18 +117,19 @@ async function ownerApi(req:Request,e:Env,p:Person,parts:string[]){
   const posting=req.method==='POST';if(posting)strictOrigin(req,e);
   if(area==='spaces'&&!sid){
     if(!posting){
-      const rows=await e.DB.prepare("SELECT s.*, CASE WHEN s.owner=? THEN 'owner' ELSE 'member' END AS role FROM spaces s WHERE s.owner=? OR (s.kind='family' AND EXISTS (SELECT 1 FROM family_members m WHERE m.space_id=s.id AND m.email=?)) ORDER BY s.created DESC").bind(p.user_id,p.user_id,p.email).all<Space&{role:'owner'|'member'}>();
+      const rows=await e.DB.prepare("SELECT s.*, CASE WHEN s.owner=? THEN 'owner' ELSE 'member' END AS role FROM spaces s WHERE s.owner=? OR (s.kind='family' AND s.page_mode='legacy' AND EXISTS (SELECT 1 FROM family_members m WHERE m.space_id=s.id AND m.email=?)) ORDER BY s.created DESC").bind(p.user_id,p.user_id,p.email).all<Space&{role:'owner'|'member'}>();
       return json({spaces:rows.results.map(x=>({...output(x),role:x.role}))});
     }
-    const {kind,title}=await payload(req,form), s={id:crypto.randomUUID(),owner:p.user_id,kind,title,created:time()};
-    const first:Doc={view:'list',entries:[]};
-    await e.DB.batch([e.DB.prepare('INSERT INTO spaces VALUES (?,?,?,?,?)').bind(s.id,s.owner,s.kind,s.title,s.created),e.DB.prepare('INSERT INTO revisions VALUES (?,?,?,?,?,?)').bind(s.id,1,JSON.stringify(first),'Owner','create',s.created)]);
+    const {kind,title}=await payload(req,form), compose=kind==='blank';
+    const s:Space={id:crypto.randomUUID(),owner:p.user_id,kind:kind==='blank'?'family':kind,page_mode:compose?'compose':'legacy',title,created:time()};
+    const first:Doc={view:'list',entries:[],...(compose?{blocks:[]}:{})};
+    await e.DB.batch([e.DB.prepare('INSERT INTO spaces (id,owner,kind,title,created,page_mode) VALUES (?,?,?,?,?,?)').bind(s.id,s.owner,s.kind,s.title,s.created,s.page_mode),e.DB.prepare('INSERT INTO revisions VALUES (?,?,?,?,?,?)').bind(s.id,1,JSON.stringify(first),'Owner','create',s.created)]);
     return json({space:{...output(s),role:'owner'},rev:1,data:first},201);
   }
   if(area!=='spaces'||!sid)throw new Err(404,'Not found');
   validId(sid);const s=await space(e,sid);
-  const isOwner=s.owner===p.user_id;
-  const isMember=!isOwner && s.kind==='family' && !!await e.DB.prepare('SELECT email FROM family_members WHERE space_id=? AND email=?').bind(sid,p.email).first();
+  const isOwner=s.owner===p.user_id, family=s.page_mode==='legacy'&&s.kind==='family';
+  const isMember=!isOwner && family && !!await e.DB.prepare('SELECT email FROM family_members WHERE space_id=? AND email=?').bind(sid,p.email).first();
   if(!isOwner&&!isMember)throw new Err(404,'Space not found');
   if(!isOwner&&action&&!(posting&&action==='post'))throw new Err(403,'Owner permission required');
   if(!posting&&!action){
@@ -116,7 +146,7 @@ async function ownerApi(req:Request,e:Env,p:Person,parts:string[]){
     return json({revisions:rows.results});
   }
   if(action==='members'&&!param){
-    if(s.kind!=='family')throw new Err(403,'Only family spaces have members');
+    if(!family)throw new Err(403,'Only family spaces have members');
     if(!posting){
       const rows=await e.DB.prepare('SELECT email,added FROM family_members WHERE space_id=? ORDER BY added').bind(sid).all();
       return json({members:rows.results});
@@ -126,7 +156,7 @@ async function ownerApi(req:Request,e:Env,p:Person,parts:string[]){
     await e.DB.prepare('INSERT OR IGNORE INTO family_members VALUES (?,?,?)').bind(sid,email,time()).run();
     return json({ok:true});
   }
-  if(posting&&action==='remove-member'&&!param){
+  if(posting&&action==='remove-member'&&!param&&family){
     const {email}=await payload(req,memberForm);
     await e.DB.prepare('DELETE FROM family_members WHERE space_id=? AND email=?').bind(sid,email).run();
     return json({ok:true});
@@ -150,15 +180,20 @@ async function ownerApi(req:Request,e:Env,p:Person,parts:string[]){
     if(!r)throw new Err(404,'Revision not found');return json(await save(e,sid,expectedRev,unpack(r),'Owner','restore '+target));
   }
   if(posting&&(action==='publish'||action==='unpublish')){
-    if(s.kind!=='news')throw new Err(403,'Family spaces cannot be published');
+    if(s.kind!=='news'&&s.page_mode!=='compose')throw new Err(403,'Family spaces cannot be published');
     if(action==='unpublish'){
       await e.DB.prepare('DELETE FROM publication WHERE space_id=?').bind(sid).run();return json({ok:true});
     }
     const {expectedRev}=await payload(req,publishForm);
+    if(s.page_mode==='compose'){
+      const draft=await latest(e,sid);
+      if(draft.rev!==expectedRev)throw new Err(409,'Revision changed; read and retry');
+      if(!unpack(draft).blocks?.length)throw new Err(422,'Add a component before publishing');
+    }
     const r=await e.DB.prepare('INSERT INTO publication SELECT space_id,rev,?,data,? FROM revisions WHERE space_id=? AND rev=? AND rev=(SELECT MAX(rev) FROM revisions WHERE space_id=?) ON CONFLICT(space_id) DO UPDATE SET rev=excluded.rev,title=excluded.title,data=excluded.data,published=excluded.published RETURNING rev').bind(s.title,time(),sid,expectedRev,sid).first();
     if(!r)throw new Err(409,'Revision changed; read and retry');return json(r);
   }
-  if(posting&&action==='post'&&s.kind==='family'){
+  if(posting&&action==='post'&&family){
     const x=await payload(req,change);
     if(x.spaceId!==sid||x.change.op!=='add')throw new Err(403,'Only a family note can be posted');
     const r=await latest(e,sid),data=unpack(r);
@@ -175,7 +210,7 @@ export default {async fetch(req:Request,e:Env){
     if(path==='/api/session'&&req.method==='GET')return json({user:await session(req,e),demo:localDemo(req,e)});
     if(path.startsWith('/api/public/')&&req.method==='GET'){
       const sid=validId(path.slice(12));
-      const r=await e.DB.prepare("SELECT p.rev,p.data,p.title,p.published FROM publication p JOIN spaces s ON s.id=p.space_id WHERE p.space_id=? AND s.kind='news'").bind(sid).first<{rev:number,data:string,title:string,published:string}>();
+      const r=await e.DB.prepare("SELECT p.rev,p.data,p.title,p.published FROM publication p JOIN spaces s ON s.id=p.space_id WHERE p.space_id=? AND (s.kind='news' OR s.page_mode='compose')").bind(sid).first<{rev:number,data:string,title:string,published:string}>();
       if(!r)throw new Err(404,'Published page not found');
       return json({...r,data:document.parse(JSON.parse(r.data))});
     }

@@ -15,7 +15,10 @@ if(snap)await mkdir(snap,{recursive:true});
 async function create(kind,title){
   if(!(await page.getByRole('heading',{name:'スペースを作る'}).isVisible()))await click('新しいスペース');
   await label('名前',title);
-  await page.getByLabel('テンプレート').selectOption(kind);
+  if(kind!=='blank'){
+    await page.getByText('以前のサンプルから始める',{exact:true}).click();
+    await page.getByLabel('サンプル').selectOption(kind);
+  }
   await click('作成する');await page.getByRole('heading',{name:title,exact:true}).waitFor();
   const active=page.getByRole('button',{name:title,exact:true});
   assert.notEqual(await active.evaluate(x=>getComputedStyle(x).backgroundColor),'rgba(0, 0, 0, 0)');
@@ -107,6 +110,40 @@ try{
   await page.getByText('接続を解除しました。',{exact:true}).waitFor();
   const revoked=await fetch(base+'/api/agent/page',{headers:{Authorization:'Bearer '+token}});
   assert.equal(revoked.status,401);
+  const blankTitle='週末の計画';
+  await create('blank',blankTitle);
+  await page.getByText('このページは空です。',{exact:false}).waitFor();
+  assert.equal(await page.locator('.page-blocks').count(),0);
+  if(snap)await page.screenshot({path:snap+'/ai-space-blank.png',fullPage:true});
+  await click('AI接続');await label('接続名','ページ編集AI');
+  await page.getByLabel('権限').selectOption('edit');
+  await click('発行する');
+  const blankSecret=page.locator('code.token');await blankSecret.waitFor();
+  const blankToken=await blankSecret.textContent();
+  await click('表示を閉じる');
+  const blankPage=await (await fetch(base+'/api/agent/page',{headers:{Authorization:'Bearer '+blankToken}})).json();
+  const bHeaders={Authorization:'Bearer '+blankToken,'Content-Type':'application/json'};
+  assert.deepEqual(blankPage.data.blocks,[]);
+  assert.equal((await fetch(base+'/api/public/'+blankPage.space.id)).status,404);
+  for(const [i,block] of [
+    {type:'heading',text:'土曜日の朝'},
+    {type:'text',text:'晴れたら公園を散歩して、午後は朝市で買ったお菓子を食べよう。'},
+    {type:'records',title:'予定表',view:'table',entries:[{title:'10:00 公園',body:'駅前で集合。'},{title:'14:00 おやつ',body:'飲み物を買う。'}]}
+  ].entries()){
+    const response=await fetch(base+'/api/agent/change',{method:'POST',headers:bHeaders,body:JSON.stringify({spaceId:blankPage.space.id,expectedRev:i+1,change:{op:'add_block',block}})});
+    assert.equal(response.status,200);
+  }
+  await click('内容');
+  await click('更新を読み込む');
+  await page.getByRole('heading',{name:'土曜日の朝',exact:true}).waitFor();
+  await page.getByRole('heading',{name:'予定表',exact:true}).waitFor();
+  assert.equal(await page.getByRole('table').count(),1);
+  assert.equal(await page.locator('[data-slot="table"]').count(),1);
+  await page.setViewportSize({width:390,height:860});
+  assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
+  if(snap)await page.screenshot({path:snap+'/ai-space-components-mobile.png',fullPage:true});
+  await page.setViewportSize({width:1280,height:860});
+  if(snap)await page.screenshot({path:snap+'/ai-space-components.png',fullPage:true});
   assert.deepEqual(errors,[]);
   console.log('Chromium pass: family form and filtering, keyboard tabs and Escape/focus return, real clipboard feedback, dark/reduced-motion, mobile published snapshot, restore/revoke, no browser errors.');
 }finally{await browser.close()}

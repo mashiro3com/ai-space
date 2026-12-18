@@ -107,3 +107,14 @@ td:nth-child(2) { min-width:12rem; }
 @media (forced-colors:active) {
   .side ul button[aria-current="page"],.primary { border-color:Highlight; }
 }
+.form-note,.sample-options { flex:0 0 100%; margin:0; }
+.sample-options { border-top:1px solid var(--line); padding-top:10px; }
+.sample-options label { width:fit-content; margin-top:8px; }
+.page-blocks { display:grid; gap:17px; margin:12px 0 20px; }
+.page-block-heading { margin:0; overflow-wrap:anywhere; font-size:clamp(1.12rem,2.6vw,1.45rem); line-height:1.35; }
+.page-block-text { white-space:pre-wrap; overflow-wrap:anywhere; margin:0; }
+.page-block-records { min-width:0; padding-top:12px; border-top:1px solid var(--line); }
+.page-block-records h3 { margin-bottom:9px; overflow-wrap:anywhere; }
+.composition-hint { background:var(--quiet); color:var(--muted); padding:12px; border-radius:10px; }
+
+.scroll:focus-visible { outline:3px solid var(--focus); outline-offset:3px; }

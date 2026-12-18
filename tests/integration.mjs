@@ -84,3 +84,49 @@ test('Real MCP SDK client negotiates and calls the scoped tools',async()=>{
     assert.equal(foreign.isError,true);
   }finally{await client.close()}
 });
+
+test('Blank by default; typed MCP composition, order, permissions and publication are independent',async()=>{
+  const owner=await login(), stranger=await login('other');
+  const p=await call('/api/spaces',{cookie:owner,data:{title:'空のスペース'},code:201});
+  const sid=p.space.id,url='/api/spaces/'+sid;
+  assert.equal(p.space.kind,'blank');assert.deepEqual(p.data.blocks,[]);
+  await call(url+'/publish',{cookie:owner,data:{expectedRev:1},code:422});
+  await call(url,{cookie:stranger,code:404});await call('/api/public/'+sid,{code:404});
+  const token=async(permission)=>call(url+'/tokens',{cookie:owner,data:{label:'Maker',permission,days:1},code:201});
+  const ro=await token('read'), rw=await token('edit');
+  await call(ap,{token:ro.token,data:op(sid,1,{op:'add_block',block:{type:'heading',text:'読取専用'}}),code:403});
+  await call(ap,{token:rw.token,data:op(sid,1,{op:'add_block',block:{type:'html',html:'<b>no</b>'}}),code:400});
+  await call(ap,{token:rw.token,data:op(sid,1,{op:'add_block',block:{type:'text',text:'text',style:'arbitrary'}}),code:400});
+  await call(ap,{token:rw.token,data:op(sid,1,{op:'add',entry:item('従来の追加','非対応')}),code:422});
+  const transport=new StreamableHTTPClientTransport(new URL(base+'/mcp'),{requestInit:{headers:{Authorization:'Bearer '+rw.token}}});
+  const client=new Client({name:'ai-space-blank-test',version:'0.1.0'});await client.connect(transport);
+  try{
+    assert.deepEqual((await client.listTools()).tools.map(t=>t.name).sort(),['apply_change','get_page']);
+    async function edit(rev,change){
+      const result=await client.callTool({name:'apply_change',arguments:op(sid,rev,change)});
+      assert.ok(!result.isError,JSON.stringify(result));
+      return JSON.parse(result.content[0].text);
+    }
+    const one=await edit(1,{op:'add_block',block:{type:'heading',text:'予定'}});
+    const first=one.data.blocks[0].id;
+    const two=await edit(2,{op:'add_block',block:{type:'records',title:'やること',view:'table'}});
+    const second=two.data.blocks[1].id;
+    const three=await edit(3,{op:'add_block_record',id:second,entry:item('買い物','牛乳')});
+    assert.equal(three.data.blocks[1].entries[0].title,'買い物');
+    await call(ap,{token:rw.token,data:op(sid,4,{op:'order_blocks',ids:[first,first]}),code:400});
+    await call(ap,{token:rw.token,data:op(sid,4,{op:'order_blocks',ids:[first]}),code:422});
+    const four=await edit(4,{op:'order_blocks',ids:[second,first]});
+    assert.deepEqual(four.data.blocks.map(x=>x.id),[second,first]);
+    await call(url+'/publish',{cookie:owner,data:{expectedRev:5}});
+    const snapshot=await call('/api/public/'+sid);
+    const replaced=await edit(5,{op:'replace_block',id:first,block:{type:'text',text:'下書きで変更'}});
+    assert.equal(replaced.data.blocks[1].id,first);
+    await edit(6,{op:'remove_block',id:second});
+    assert.deepEqual(await call('/api/public/'+sid),snapshot);
+    assert.equal((await call(url+'/restore',{cookie:owner,data:{expectedRev:7,target:1}})).data.blocks.length,0);
+    for(let rev=8;rev<18;rev++)await edit(rev,{op:'add_block',block:{type:'heading',text:'部品 '+rev}});
+    await call(ap,{token:rw.token,data:op(sid,18,{op:'add_block',block:{type:'heading',text:'超過'}}),code:422});
+    await call(url+'/revoke/'+rw.id,{cookie:owner,data:{}});
+    await call('/api/agent/page',{token:rw.token,code:401});
+  }finally{await client.close()}
+});

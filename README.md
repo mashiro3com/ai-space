@@ -68,3 +68,5 @@ UI試験はローカルD1に試験スペースを追加します。現実の家�
 - 初版は単一コレクション・50項目まで。任意の部品・ページビルダー・高度な権限・自動掲載・MCP OAuthは含めていません。公開運用前に、レート制限、アカウント運用、ログ・バックアップ・保持期間を確認してください。
 
 参考：[Wranglerでの開発とテスト](https://developers.cloudflare.com/workers/development-testing/) · [Cloudflare D1 API](https://developers.cloudflare.com/d1/worker-api/d1-database/) · [Google OpenID Connect](https://developers.google.com/identity/openid-connect/openid-connect)
+
+UIの部品とモーション出典は [docs/UI-PLAYBOOK.md](docs/UI-PLAYBOOK.md) を参照。

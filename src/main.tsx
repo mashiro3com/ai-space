@@ -1,7 +1,9 @@
-import {useEffect,useState,type FormEvent} from 'react';
+import {useEffect,useId,useState,type FormEvent} from 'react';
 import {createRoot} from 'react-dom/client';
 import {TEMPLATES,type Doc,type SpaceKind} from './shared';
 import './style.css';
+import {ConfirmMoment,CopyMoment,Mark,MotionTabs,Plus,ThemeControl} from './ui/Moments';
+type TabKey='data'|'history'|'agents'|'members';
 type Space={id:string;title:string;kind:SpaceKind;role:'owner'|'member'};
 type Page={space:Space;rev:number;data:Doc;publication:{rev:number,published:string}|null};
 type History={rev:number,actor:string,action:string,created:string};
@@ -16,23 +18,31 @@ async function request<T>(path:string,data?:unknown):Promise<T>{
 }
 function Source({href}:{href:string}){return href?<a href={href} target="_blank" rel="noopener noreferrer">出典を開く ↗</a>:null}
 function Blocks({doc,empty='まだ項目はありません。'}:{doc:Doc,empty?:string}){
+  const [query,setQuery]=useState('');
+  const id=useId(), normal=(v:string)=>v.normalize('NFKC').toLocaleLowerCase('ja');
+  const term=doc.entries.length>1?normal(query.trim()):'';
+  const visible=term?doc.entries.filter(e=>normal(e.title+' '+e.body).includes(term)):doc.entries;
   if(!doc.entries.length)return <p className="empty">{empty}</p>;
-  if(doc.view==='table')return <div className="scroll"><table><caption>登録項目</caption><thead><tr><th scope="col">タイトル</th><th scope="col">本文</th><th scope="col">出典</th></tr></thead><tbody>{doc.entries.map(e=><tr key={e.id}><th scope="row">{e.title}</th><td>{e.body}</td><td><Source href={e.source}/></td></tr>)}</tbody></table></div>;
-  return <div className="entries">{doc.entries.map(e=><details key={e.id} open={doc.entries.length===1}><summary>{e.title}</summary><p>{e.body}</p><Source href={e.source}/></details>)}</div>;
+  return <>
+    {doc.entries.length>1&&<div className="block-tools"><label htmlFor={id} className="sr-only">この一覧を絞り込む</label><input id={id} type="search" value={query} placeholder="この一覧を絞り込む" onChange={e=>setQuery(e.currentTarget.value)}/><span aria-live="polite" className="hint">{visible.length}件</span></div>}
+    {!visible.length?<p className="empty" role="status">一致する項目はありません。</p>:
+    doc.view==='table'?<div className="scroll"><table><caption>登録項目</caption><thead><tr><th scope="col">タイトル</th><th scope="col">本文</th><th scope="col">出典</th></tr></thead><tbody>{visible.map(e=><tr key={e.id}><th scope="row">{e.title}</th><td>{e.body}</td><td><Source href={e.source}/></td></tr>)}</tbody></table></div>:
+    <div className="entries">{visible.map(e=><details key={e.id} open={visible.length===1}><summary>{e.title}</summary><p>{e.body}</p><Source href={e.source}/></details>)}</div>}
+  </>;
 }
 function Public({id}:{id:string}){
   const [page,setPage]=useState<{title:string;rev:number;data:Doc;published:string}>();
   const [error,setError]=useState('');
   useEffect(()=>{request<typeof page>('/api/public/'+id).then(setPage).catch(()=>setError('このページは公開されていません。'));},[id]);
-  return <main className="public"><div className="sub">公開ニュース</div>{error?<p role="alert">{error}</p>:page?<><h1>{page.title}</h1><p className="hint">公開版 {page.rev} · {format(page.published)}</p><Blocks doc={page.data}/></>:<p>読み込み中…</p>}</main>;
+  return <main className="public"><div className="public-top"><div className="sub">公開ニュース</div><ThemeControl/></div>{error?<p role="alert">{error}</p>:page?<><h1>{page.title}</h1><p className="hint">公開版 {page.rev} · {format(page.published)}</p><Blocks doc={page.data}/></>:<p>読み込み中…</p>}</main>;
 }
 function Auth({demo}:{demo:boolean}){
-  return <main className="sign"><div className="brand"><span aria-hidden="true" className="logo">⌘</span>AI Space</div><h1>誰に頼んでも、<br/>同じ道具が育つ。</h1><p className="hint">AIが編集し、人は内容を見て、選んで、戻せる。<br/>家族の伝言板も個人ニュースも、同じ部品から。</p>{demo?<><form action="/auth/demo" method="post"><button className="primary" type="submit">ローカルデモに入る</button></form><p className="sub">このログインはローカルの確認専用です。</p></>:<a className="button primary" href="/auth/google">Googleでログイン</a>}</main>;
+  return <main className="sign"><div className="brand"><Mark/>AI Space</div><h1>誰に頼んでも、<br/>同じ道具が育つ。</h1><p className="hint">AIが編集し、人は内容を見て、選んで、戻せる。<br/>家族の伝言板も個人ニュースも、同じ部品から。</p>{demo?<><form action="/auth/demo" method="post"><button className="primary" type="submit">ローカルデモに入る</button></form><p className="sub">このログインはローカルの確認専用です。</p></>:<a className="button primary" href="/auth/google">Googleでログイン</a>}</main>;
 }
 function App(){
   const [sess,setSess]=useState<{user:Person|null;demo:boolean}|undefined>();
   const [list,setList]=useState<Space[]>([]),[page,setPage]=useState<Page>();
-  const [current,setCurrent]=useState(''),[tab,setTab]=useState<'data'|'history'|'agents'|'members'>('data');
+  const [current,setCurrent]=useState(''),[tab,setTab]=useState<TabKey>('data');
   const [history,setHistory]=useState<History[]>([]),[tokens,setTokens]=useState<Token[]>([]);
   const [members,setMembers]=useState<{email:string,added:string}[]>([]);
   const [peek,setPeek]=useState<{rev:number;data:Doc}|null>(null),[secret,setSecret]=useState('');
@@ -68,29 +78,29 @@ function App(){
   if(!sess.user)return <Auth demo={sess.demo}/>;
   const diff=peek&&page?peek.data.entries.filter(x=>JSON.stringify(x)!==JSON.stringify(page.data.entries.find(y=>y.id===x.id))).length+page.data.entries.filter(x=>!peek.data.entries.some(y=>x.id===y.id)).length:0;
   return <div className="shell">
-    <header className="top"><div className="brand"><span aria-hidden="true" className="logo">⌘</span>AI Space</div><div className="account">{sess.demo&&<span className="pill">LOCAL DEMO</span>}<span>{sess.user.email}</span><form action="/auth/logout" method="post"><button>ログアウト</button></form></div></header>
-    <aside className="side" aria-label="スペース"><div className="sub">あなたのスペース</div><ul>{list.map(x=><li key={x.id}><button aria-current={x.id===current?'page':undefined} disabled={busy} onClick={()=>{setCurrent(x.id);setNewSpace(false);setTab('data')}}>{x.title}</button></li>)}</ul><button onClick={()=>setNewSpace(!newSpace)}>＋ 新しいスペース</button></aside>
+    <header className="top glass"><div className="brand"><Mark/>AI Space</div><div className="account"><ThemeControl/>{sess.demo&&<span className="pill">LOCAL DEMO</span>}<span>{sess.user.email}</span><form action="/auth/logout" method="post"><button>ログアウト</button></form></div></header>
+    <aside className="side glass" aria-label="スペース"><div className="sub">あなたのスペース</div><ul>{list.map(x=><li key={x.id}><button aria-current={x.id===current?'page':undefined} disabled={busy} onClick={()=>{setCurrent(x.id);setNewSpace(false);setTab('data')}}>{x.title}</button></li>)}</ul><button className="new-space" onClick={()=>setNewSpace(!newSpace)}><Plus/>新しいスペース</button></aside>
     <main className="workspace">
     {error&&<div className="notice error" role="alert">{error}</div>}{status&&<div className="notice" role="status">{status}</div>}
     {newSpace&&<section className="section"><div className="sub">新規作成</div><h2>スペースを作る</h2><form className="form" onSubmit={create}><label>名前<input required maxLength={100} name="title" placeholder="例：家族の伝言板"/></label><label>テンプレート<select name="kind"><option value="family">家族の伝言板（非公開）</option><option value="news">個人ニュース（公開承認式）</option></select></label><button className="primary" disabled={busy}>作成する</button></form></section>}
     {page&&<><div className="page-head"><div className="sub">{TEMPLATES[page.space.kind].name} <span className="pill">版 {page.rev}</span></div><h1>{page.space.title}</h1><p className="hint">{TEMPLATES[page.space.kind].detail}</p></div>
-    <nav aria-label="スペース内"><button aria-current={tab==='data'?'page':undefined} onClick={()=>{setTab('data');setSecret('')}}>内容</button>{page.space.role==='owner'&&<><button aria-current={tab==='history'?'page':undefined} onClick={()=>{setTab('history');setSecret('')}}>変更履歴</button><button aria-current={tab==='agents'?'page':undefined} onClick={()=>setTab('agents')}>AI接続</button>{page.space.kind==='family'&&<button aria-current={tab==='members'?'page':undefined} onClick={()=>{setTab('members');setSecret('')}}>家族</button>}</>}</nav>
+    <MotionTabs<TabKey> label="スペース内" active={tab} onSelect={value=>{setTab(value);if(value!=='agents')setSecret('')}} items={page.space.role==='owner'?(page.space.kind==='family'?[{key:'data',label:'内容'},{key:'history',label:'変更履歴'},{key:'agents',label:'AI接続'},{key:'members',label:'家族'}]:[{key:'data',label:'内容'},{key:'history',label:'変更履歴'},{key:'agents',label:'AI接続'}]):[{key:'data',label:'内容'}]}/>
     {tab==='data'&&<section className="section">
       <div className="section-head"><h2>{TEMPLATES[page.space.kind].field}</h2><button disabled={busy} onClick={()=>perform(()=>load(current))}>更新を読み込む</button></div>
-      <Blocks doc={page.data} empty={page.space.kind==='news'?'下書きがありません。「AI接続」から記事の作成を頼めます。':'まだ伝言はありません。'}/>
+      <Blocks key={page.space.id} doc={page.data} empty={page.space.kind==='news'?'下書きがありません。「AI接続」から記事の作成を頼めます。':'まだ伝言はありません。'}/>
       {page.space.kind==='family'?<details className="posting"><summary>伝言を投稿</summary><form className="form" onSubmit={post}><label>タイトル<input name="title" required maxLength={100}/></label><label>本文<textarea name="body" required maxLength={4000}/></label><button className="primary" disabled={busy}>投稿する</button></form></details>:<div className="publishing"><div><strong>{page.publication?'公開版 '+page.publication.rev:'未公開'}</strong> <span className="hint">{page.publication&&page.publication.rev!==page.rev?'現在の下書きには未公開の変更があります。':''}</span></div><div className="row">
-       <button className="primary" disabled={busy||page.publication?.rev===page.rev} onClick={()=>perform(async()=>{if(!window.confirm('版 '+page.rev+' を誰でも読めるように公開しますか？'))return;await request(url(current,'/publish'),{expectedRev:page.rev});await load(current);setStatus('版 '+page.rev+' を公開しました。')})}>この版を公開</button>
-       {page.publication&&<><a className="button" href={'/p/'+current}>公開ページを開く ↗</a><button disabled={busy} onClick={()=>perform(async()=>{if(!window.confirm('公開を取り下げますか？'))return;await request(url(current,'/unpublish'),{});await load(current);setStatus('公開を取り下げました。')})}>公開を取り下げ</button></>}
+       <ConfirmMoment primary disabled={busy||page.publication?.rev===page.rev} title={'版 '+page.rev+' を公開？'} description="この時点の内容を、リンクを知っている誰でも読めるようにします。下書きの次の変更は反映されません。" confirmLabel="公開する" onConfirm={()=>perform(async()=>{await request(url(current,'/publish'),{expectedRev:page.rev});await load(current);setStatus('版 '+page.rev+' を公開しました。')})}>この版を公開</ConfirmMoment>
+       {page.publication&&<><a className="button" href={'/p/'+current}>公開ページを開く ↗</a><ConfirmMoment disabled={busy} title="公開を取り下げる？" description="公開リンクから読めなくなります。下書きと変更履歴は残ります。" confirmLabel="取り下げる" onConfirm={()=>perform(async()=>{await request(url(current,'/unpublish'),{});await load(current);setStatus('公開を取り下げました。')})}>公開を取り下げ</ConfirmMoment></>}
       </div></div>}
     </section>}
     {tab==='history'&&<section className="section"><h2>変更履歴</h2><ol className="log">{history.map(h=><li key={h.rev}><div><strong>版 {h.rev} · {action(h.action)}</strong><p className="hint">{h.actor} · {format(h.created)}</p></div><button disabled={busy} onClick={()=>perform(async()=>setPeek(await request<{rev:number,data:Doc}>(url(current,'/history/'+h.rev))))}>内容を見る</button></li>)}</ol>
-      {peek&&<div className="preview"><h3>版 {peek.rev} の内容</h3><p className="hint">現在の版と異なる項目：{diff} 件{peek.data.view!==page.data.view?'・表示形式も変更されます':''}</p><Blocks doc={peek.data}/><button disabled={busy||peek.rev===page.rev} onClick={()=>perform(async()=>{if(!window.confirm('この内容を新しい版として復元しますか？'))return;await request(url(current,'/restore'),{target:peek.rev,expectedRev:page.rev});await load(current);setHistory((await request<{revisions:History[]}>(url(current,'/history'))).revisions);setPeek(null);setStatus('復元しました。公開版は変更していません。')})}>この内容に戻す</button></div>}
+      {peek&&<div className="preview"><h3>版 {peek.rev} の内容</h3><p className="hint">現在の版と異なる項目：{diff} 件{peek.data.view!==page.data.view?'・表示形式も変更されます':''}</p><Blocks doc={peek.data}/><ConfirmMoment disabled={busy||peek.rev===page.rev} title="この内容に戻す？" description="選択した内容を新しい版として保存します。公開版は変わりません。" confirmLabel="復元する" onConfirm={()=>perform(async()=>{await request(url(current,'/restore'),{target:peek.rev,expectedRev:page.rev});await load(current);setHistory((await request<{revisions:History[]}>(url(current,'/history'))).revisions);setPeek(null);setStatus('復元しました。公開版は変更していません。')})}>この内容に戻す</ConfirmMoment></div>}
     </section>}
     {tab==='members'&&page.space.role==='owner'&&<section className="section"><h2>家族のアクセス</h2><p className="hint">指定したアドレスでログインした人に、この伝言板の閲覧と投稿を許可します。招待メールは送信されません。</p><form className="form" onSubmit={addMember}><label>ログイン用メールアドレス<input name="email" type="email" required placeholder="family@example.com"/></label><button className="primary" disabled={busy}>閲覧・投稿を許可</button></form><ul className="log">{members.map(m=><li key={m.email}><span>{m.email}</span><button disabled={busy} onClick={()=>perform(async()=>{await request(url(current,'/remove-member'),{email:m.email});setMembers((await request<{members:{email:string,added:string}[]}>(url(current,'/members'))).members);setStatus('閲覧と投稿の許可を解除しました。')})}>許可を解除</button></li>)}</ul></section>}
     {tab==='agents'&&page.space.role==='owner'&&<section className="section"><h2>AI接続</h2><p className="hint">このスペースだけのトークン。AIは公開や接続の設定を変更できません。</p>
     <form className="form" onSubmit={issue}><label>接続名<input name="label" required maxLength={100} placeholder="例：Codex"/></label><label>権限<select name="permission"><option value="read">読み取りのみ</option><option value="edit">読み取りと編集</option></select></label><label>期限<select name="days"><option>1</option><option>7</option><option>30</option></select> 日</label><button className="primary" disabled={busy}>発行する</button></form>
-    {secret&&<div className="notice"><strong>この表示は一度きりです</strong><p>トークンを秘密設定に入れてください。チャットやGitには貼らないでください。</p><code className="token">{secret}</code><button onClick={()=>setSecret('')}>表示を閉じる</button></div>}
-    <p className="sub">スペースID</p><code>{current}</code><ul className="log">{tokens.map(t=><li key={t.id}><div><strong>{t.label}</strong><p className="hint">{t.permission==='edit'?'編集可':'読み取りのみ'} · {t.revoked?'解除済み':t.expires*1000<Date.now()?'期限切れ':format(t.expires*1000)}</p></div>{!t.revoked&&<button disabled={busy} onClick={()=>perform(async()=>{await request(url(current,'/revoke/'+t.id),{});setTokens((await request<{tokens:Token[]}>(url(current,'/tokens'))).tokens);setSecret('');setStatus('接続を解除しました。')})}>接続を解除</button>}</li>)}</ul></section>}
+    {secret&&<div className="notice"><strong>この表示は一度きりです</strong><p>トークンを秘密設定に入れてください。チャットやGitには貼らないでください。</p><code className="token">{secret}</code><div className="row"><CopyMoment key={secret} label="トークンをコピー" value={secret}/><button onClick={()=>setSecret('')}>表示を閉じる</button></div></div>}
+    <p className="sub">スペースID</p><div className="row space-id"><code>{current}</code><CopyMoment key={current} label="IDをコピー" value={current}/></div><ul className="log">{tokens.map(t=><li key={t.id}><div><strong>{t.label}</strong><p className="hint">{t.permission==='edit'?'編集可':'読み取りのみ'} · {t.revoked?'解除済み':t.expires*1000<Date.now()?'期限切れ':format(t.expires*1000)}</p></div>{!t.revoked&&<button disabled={busy} onClick={()=>perform(async()=>{await request(url(current,'/revoke/'+t.id),{});setTokens((await request<{tokens:Token[]}>(url(current,'/tokens'))).tokens);setSecret('');setStatus('接続を解除しました。')})}>接続を解除</button>}</li>)}</ul></section>}
     </>}
     </main>
   </div>;

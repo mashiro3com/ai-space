@@ -1,0 +1,18 @@
+# AI Space UI — 共通部品と演出
+
+**内容はAI、見た目と操作の基準はアプリ。** AIに任意のHTML・CSS・JavaScriptを許可せず、既存の型付きデータを共通部品で表す。
+
+## 新しい道具に使うもの
+
+- 一覧／表：共通の Blocks。AIが `change: { "op": "view", "view": "list" }` または `"table"` を選べる。行の追加・更新は既存の型付き操作だけ。一覧と表の絞り込みは閲覧者のローカル操作で、保存されたデータを書き換えない。
+- MomentTabs：同じ画面内の少数のビュー。巨大な動きではなく選択面だけが横に移動する。矢印・Home・Endでも選べる。移動する面は装飾で、ボタンには実際の選択状態を付ける。
+- CopyMoment：明示的なコピー操作への成功表示。コピーAPIが失敗したときは成功表示を出さず、手動コピーを案内。トークンは操作後もチャットやログへ送らない。
+- ConfirmMoment：本当に状態が変わる確認。一番安全な「キャンセル」に初期フォーカス。Escで閉じ、操作元へフォーカスを戻す。プレビューや一覧の切り替えには出さない。
+- 外観：自動／ライト／ダークを閲覧端末に保存する。ページのデータ・AIの接続・公開版には影響しない。好みに応じて動きを止めたり透明度を下げたりする。
+
+ガラスは上部ナビ、サイドバー、選択と確認の操作層に限定。記事・伝言・フォームの背面は不透明。外部フォント・画像・スクリプト・実行時依存を追加していません。
+
+## 参考とコード出典
+
+- [UI Moments](https://github.com/guanmo-ai/ui-moments/tree/a82d4693aa965034e676f0abf3bd4fcbdac8243c) の Leaf Tabs と Copy Button の選択面移動／アイコン遷移のCSSを、小さくReact用に移植しました。元のデモサイトや third-party 実装は同梱していません。原作著作権・MIT許諾全文は [licenses/UI-MOMENTS-MIT.txt](licenses/UI-MOMENTS-MIT.txt)。
+- [dickwu/apple-design-skill](https://github.com/dickwu/apple-design-skill) の設計資料と [Apple HIG: Materials](https://developer.apple.com/design/human-interface-guidelines/materials) を参考にしたWeb向けの独自スタイルです。Appleのネイティブ材質は実行していません。

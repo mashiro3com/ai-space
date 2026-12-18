@@ -10,9 +10,10 @@ page.on('pageerror',x=>errors.push(x.message));
 const click=(name)=>page.getByRole('button',{name,exact:true}).click();
 const label=(name,value)=>page.getByLabel(name,{exact:true}).fill(value);
 const snap=process.env.AI_SPACE_SNAPSHOTS;
+await context.grantPermissions(['clipboard-read','clipboard-write'],{origin:base});
 if(snap)await mkdir(snap,{recursive:true});
 async function create(kind,title){
-  if(!(await page.getByRole('heading',{name:'スペースを作る'}).isVisible()))await click('＋ 新しいスペース');
+  if(!(await page.getByRole('heading',{name:'スペースを作る'}).isVisible()))await click('新しいスペース');
   await label('名前',title);
   await page.getByLabel('テンプレート').selectOption(kind);
   await click('作成する');await page.getByRole('heading',{name:title,exact:true}).waitFor();
@@ -30,7 +31,20 @@ try{
   await label('本文','雨なら駅の改札前。着いたらここに一言お願いします。');
   await click('投稿する');
   await page.getByText('土曜 10時、駅で待ち合わせ',{exact:true}).waitFor();
+  const bodyNotice=page.getByText('土曜 10時、駅で待ち合わせ',{exact:true});
+  await label('タイトル','日曜の買い物');
+  await label('本文','牛乳をお願い。');
+  await click('投稿する');
+  await page.getByRole('searchbox',{name:'この一覧を絞り込む'}).fill('買い物');
+  assert.equal(await bodyNotice.count(),0);
+  await page.getByText('日曜の買い物',{exact:true}).waitFor();
+  await page.getByRole('searchbox',{name:'この一覧を絞り込む'}).fill('');
   await page.getByText('伝言を投稿',{exact:true}).click();
+  const content=page.getByRole('button',{name:'内容',exact:true});
+  await content.focus(); await page.keyboard.press('ArrowRight');
+  assert.equal(await page.getByRole('button',{name:'変更履歴',exact:true}).getAttribute('aria-current'),'page');
+  await page.keyboard.press('Home');
+  assert.equal(await content.getAttribute('aria-current'),'page');
   if(snap)await page.screenshot({path:snap+'/ai-space-family.png',fullPage:true});
 
   await create('news',newsTitle);
@@ -41,6 +55,10 @@ try{
   const secret=page.locator('code.token');await secret.waitFor();
   const token=await secret.textContent();assert.match(token,/^ais_/);
   await click('表示を閉じる');
+  await click('IDをコピー');
+  await page.getByText('コピーしました。',{exact:true}).waitFor({state:'attached'});
+  const capturedID=await page.evaluate(()=>navigator.clipboard.readText());
+  assert.match(capturedID,/^[0-9a-f-]{36}$/);
   const head=await fetch(base+'/api/agent/page',{headers:{Authorization:'Bearer '+token}});
   assert.equal(head.status,200);const {space,rev}=await head.json();
   const mutate=async (expectedRev,change)=>{
@@ -52,11 +70,25 @@ try{
   await click('更新を読み込む');
   await page.getByText('朝の商店街、小さな朝市を開催',{exact:true}).waitFor();
   await page.getByText('未公開',{exact:true}).waitFor();
-  page.once('dialog',d=>d.accept());await click('この版を公開');
+  await click('この版を公開');
+  const modal=page.getByRole('dialog',{name:'版 2 を公開？'});
+  await modal.waitFor();
+  await page.keyboard.press('Escape');
+  assert.equal(await modal.isVisible(),false);
+  await page.waitForFunction(()=>document.activeElement?.textContent==='この版を公開');
+  await click('この版を公開');
+  await modal.getByRole('button',{name:'公開する',exact:true}).click();
   await page.getByRole('link',{name:'公開ページを開く ↗'}).waitFor();
   await mutate(rev+1,{op:'update',id:data.entries[0].id,entry:{body:'次の下書きだけに見える文章です。'}});
   await click('更新を読み込む');await page.getByText('現在の下書きには未公開の変更があります。').waitFor();
   if(snap)await page.screenshot({path:snap+'/ai-space-news-editor.png',fullPage:true});
+  await page.getByLabel('外観').selectOption('dark');
+  assert.equal(await page.locator('html').getAttribute('data-theme'),'dark');
+  if(snap)await page.screenshot({path:snap+'/ai-space-news-dark.png',fullPage:true});
+  await page.emulateMedia({reducedMotion:'reduce'});
+  assert.equal(await page.locator('.moment-indicator').evaluate(e=>getComputedStyle(e).transitionDuration),'0s');
+  await page.emulateMedia({reducedMotion:'no-preference'});
+  await page.getByLabel('外観').selectOption('auto');
   const publicContext=await browser.newContext({viewport:{width:390,height:800},deviceScaleFactor:1});
   const publicPage=await publicContext.newPage();
   await publicPage.goto(base+'/p/'+space.id);
@@ -69,12 +101,12 @@ try{
   await click('変更履歴');
   await page.getByRole('button',{name:'内容を見る',exact:true}).nth(1).click();
   await page.getByRole('heading',{name:'版 2 の内容',exact:true}).waitFor();
-  page.once('dialog',d=>d.accept());await click('この内容に戻す');
+  await click('この内容に戻す');await page.getByRole('dialog',{name:'この内容に戻す？'}).getByRole('button',{name:'復元する',exact:true}).click();
   await page.getByText('復元しました。公開版は変更していません。').waitFor();
   await click('AI接続');await click('接続を解除');
   await page.getByText('接続を解除しました。',{exact:true}).waitFor();
   const revoked=await fetch(base+'/api/agent/page',{headers:{Authorization:'Bearer '+token}});
   assert.equal(revoked.status,401);
   assert.deepEqual(errors,[]);
-  console.log('Chromium pass: human login and forms, template switching, AI token issue, published snapshot on mobile, history restore, token revoke; no browser errors.');
+  console.log('Chromium pass: family form and filtering, keyboard tabs and Escape/focus return, real clipboard feedback, dark/reduced-motion, mobile published snapshot, restore/revoke, no browser errors.');
 }finally{await browser.close()}
